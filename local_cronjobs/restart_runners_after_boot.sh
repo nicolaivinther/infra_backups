@@ -18,7 +18,7 @@ mkdir -p "$STATE_DIR"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG_FILE"; }
 
-boot=$(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/')
+boot=$(sysctl -n kern.boottime | sed 's/.*{ sec = \([0-9]*\).*/\1/')
 [ "$(cat "$STATE_FILE" 2>/dev/null)" = "$boot" ] && exit 0
 [ $(( $(date +%s) - boot )) -lt "$MIN_UPTIME_SECS" ] && exit 0
 if pgrep -f Runner.Worker >/dev/null 2>&1; then
@@ -27,9 +27,11 @@ if pgrep -f Runner.Worker >/dev/null 2>&1; then
 fi
 
 failed=0
+found=0
 for plist in "$AGENTS_DIR"/com.github.actions-runner*.plist "$AGENTS_DIR"/actions.runner.*.plist; do
     [ -f "$plist" ] || continue
     label=$(basename "$plist" .plist)
+    found=$((found + 1))
     if launchctl kickstart -k "gui/$(id -u)/${label}" >/dev/null 2>&1; then
         log "restarted ${label}"
     else
@@ -37,5 +39,11 @@ for plist in "$AGENTS_DIR"/com.github.actions-runner*.plist "$AGENTS_DIR"/action
         failed=1
     fi
 done
-echo "$boot" > "$STATE_FILE"
+# Only a complete restart counts for this boot; otherwise retry at the next check
+# (e.g. the gui domain does not exist until the user session is up).
+if [ "$found" -eq 0 ]; then
+    log "WARNING: no runner LaunchAgent found in $AGENTS_DIR"
+    exit 1
+fi
+[ "$failed" -eq 0 ] && echo "$boot" > "$STATE_FILE"
 exit "$failed"

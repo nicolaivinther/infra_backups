@@ -37,6 +37,8 @@ REMIND_SECS=3600
 RESTART_SECS=3600
 MAINTENANCE_FILE="${STATE_DIR}/pg_maintenance"
 START_KEY="/Users/nicolaitanghoj/.ssh/pg_autostart_ed25519"
+BOOT_GRACE_SECS=900  # the boot launcher's own wait and retries come first
+LOCK_DIR="${STATE_DIR}/check_postgres.lock"
 mkdir -p "$STATE_DIR"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG_FILE"; }
@@ -79,9 +81,27 @@ alert() {
     return 0
 }
 
+# A start attempt can take ~15 min, longer than the cron interval: one check at
+# a time, so overlapping runs neither start twice nor overwrite the state.
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    holder=$(cat "$LOCK_DIR/pid" 2>/dev/null)
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+        exit 0
+    fi
+    rm -rf "$LOCK_DIR"
+    mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+fi
+echo $$ > "$LOCK_DIR/pid"
+trap 'rm -rf "$LOCK_DIR"' EXIT
+
 now=$(date +%s)
 prev_status="up"; down_since=0; last_alert=0; last_start=0
 [ -f "$STATE_FILE" ] && source "$STATE_FILE"
+boot_time=$(sysctl -n kern.boottime | sed 's/.*{ sec = \([0-9]*\).*/\1/')
+# An outage from before the last boot is over: this boot is judged afresh.
+if [ "$prev_status" = "down" ] && [ "$down_since" -lt "$boot_time" ]; then
+    prev_status="up"; down_since=0; last_alert=0; last_start=0
+fi
 
 save_state() {
     printf 'prev_status=%s\ndown_since=%s\nlast_alert=%s\nlast_start=%s\n' \
@@ -96,10 +116,13 @@ try_start() {
         start_note="auto-start skipped: maintenance ($MAINTENANCE_FILE)"
     elif pgrep -x postgres >/dev/null 2>&1; then
         start_note="auto-start skipped: a postgres process exists (recovery or shutdown in progress?)"
+    elif [ $(( now - boot_time )) -lt "$BOOT_GRACE_SECS" ]; then
+        start_note="auto-start waits: the boot launcher runs in the first $((BOOT_GRACE_SECS / 60)) min"
     elif [ $(( now - last_start )) -lt "$RESTART_SECS" ]; then
         return 0
     else
         last_start=$now
+        save_state down "$down_since" "$last_alert"
         local out rc
         out=$(/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=15 \
             -o StrictHostKeyChecking=accept-new -i "$START_KEY" 127.0.0.1 2>&1)
@@ -121,7 +144,9 @@ if [ $? -eq 0 ]; then
     exit 0
 fi
 
-uptime_secs=$(( now - $(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/') ))
+uptime_secs=$(( now - boot_time ))
+flag_note=""
+[ -f "$MAINTENANCE_FILE" ] && flag_note=" (maintenance flag set: no auto-start)"
 detail="pg_isready: ${output} | uptime=$((uptime_secs / 60))min | fix: run ~/start-pg.sh on the mini (BAS-179)"
 
 start_note=""
@@ -130,7 +155,7 @@ if [ "$prev_status" = "down" ]; then
     if [ -n "$start_note" ]; then
         detail="${detail} | ${start_note}"
         if pg_isready -h 127.0.0.1 -p 5432 -t 10 >/dev/null 2>&1; then
-            mins=$(( (now - down_since) / 60 ))
+            mins=$(( ($(date +%s) - down_since) / 60 ))
             log "RECOVERED by auto-start after ${mins} min"
             alert warning "PostgreSQL auto-started on $(hostname) after ${mins} min down" "$detail"
             last_start=0
@@ -142,12 +167,12 @@ fi
 
 if [ "$prev_status" = "up" ]; then
     log "DOWN — ${output}"
-    alert error "PostgreSQL DOWN on $(hostname) — not accepting connections" "$detail"
+    alert error "PostgreSQL DOWN on $(hostname) — not accepting connections${flag_note}" "$detail"
     save_state down "$now" "$now"
 elif [ $(( now - last_alert )) -ge "$REMIND_SECS" ]; then
     mins=$(( (now - down_since) / 60 ))
     log "still down (${mins} min)"
-    alert error "PostgreSQL still DOWN on $(hostname) — ${mins} min" "$detail"
+    alert error "PostgreSQL still DOWN on $(hostname) — ${mins} min${flag_note}" "$detail"
     save_state down "$down_since" "$now"
 else
     save_state down "$down_since" "$last_alert"

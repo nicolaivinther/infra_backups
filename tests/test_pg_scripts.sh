@@ -21,7 +21,7 @@ sandbox() {
     cat > "$T/bin/pg_ctl" <<EOF
 #!/bin/bash
 echo "pg_ctl \$*" >> "$T/calls"
-exit 0
+[ ! -f "$T/pg_ctl_fails" ]
 EOF
     cat > "$T/bin/pg_isready" <<EOF
 #!/bin/bash
@@ -54,6 +54,7 @@ autostart() {
         -e "s|^PG_BIN=.*|PG_BIN=\"$T/bin\"|" \
         -e "s|^LOG=.*|LOG=\"$T/pg.log\"|" \
         -e "s|^READY_SECS=.*|READY_SECS=10|" \
+        -e "s|^LOCK_DIR=.*|LOCK_DIR=\"$T/lock\"|" \
         "$REPO/local_launchdaemons/pg_autostart_cmd.sh" > "$T/autostart.sh"
     PATH="$T/bin:$PATH" bash "$T/autostart.sh" > "$T/out" 2>&1
 }
@@ -63,6 +64,7 @@ check_pg() {
         -e "s|^cd /Users/nicolaitanghoj/dev/infra_backups|cd $T/repo|" \
         -e "s|^STATE_DIR=.*|STATE_DIR=\"$T/state\"|" \
         -e "s|/usr/bin/ssh|$T/bin/ssh|" \
+        -e "s|^BOOT_GRACE_SECS=[0-9]*|BOOT_GRACE_SECS=${GRACE:-0}|" \
         "$REPO/local_cronjobs/check_postgres.sh" > "$T/check.sh"
     SENTRY_DSN="" bash "$T/check.sh" > "$T/out" 2>&1
 }
@@ -101,6 +103,31 @@ autostart; rc=$?
 check "never ready: exit 1" [ "$rc" -eq 1 ]
 check "never ready: says so" grep -q "not accepting connections" "$T/out"
 
+sandbox; touch "$T/ready" "$T/pg_ctl_fails"
+autostart; rc=$?
+check "pg_ctl fails, no process: exit 1 at once" [ "$rc" -eq 1 ]
+check "pg_ctl fails: no readiness wait" [ "$(grep -c pg_isready "$T/calls")" -eq 0 ]
+
+sandbox; touch "$T/ready"; mkdir "$T/lock"; echo $$ > "$T/lock/pid"
+autostart; rc=$?
+check "start in progress (lock held): no start" [ ! -s "$T/calls" ]
+check "start in progress: exit 1" [ "$rc" -eq 1 ]
+check "start in progress: lock left to its holder" [ -d "$T/lock" ]
+
+sandbox; touch "$T/ready"; mkdir "$T/lock"; echo 999999 > "$T/lock/pid"
+autostart; rc=$?
+check "dead lock holder: lock taken over, starts" grep -q "pg_ctl .* start" "$T/calls"
+check "lock released after the run" [ ! -d "$T/lock" ]
+
+sandbox; touch "$T/ready"; : > "$T/data/postmaster.pid"
+autostart; rc=$?
+check "fresh pid file without PID: no start" [ ! -s "$T/calls" ]
+check "fresh pid file without PID: kept" [ -f "$T/data/postmaster.pid" ]
+
+sandbox; touch "$T/ready"; : > "$T/data/postmaster.pid"; touch -t 202001010000 "$T/data/postmaster.pid"
+autostart
+check "old empty pid file: moved aside, starts" grep -q "pg_ctl .* start" "$T/calls"
+
 # --- check_postgres.sh -----------------------------------------------------
 
 now=$(date +%s)
@@ -133,6 +160,21 @@ check "started within the hour: no second start" [ "$(grep -c '^ssh' "$T/calls")
 sandbox; down_state $((now - 7200)) $((now - 3700))
 check_pg
 check "an hour after the last start: starts again" grep -q "^ssh" "$T/calls"
+
+sandbox; down_state 1 0
+check_pg
+check "outage from before the boot: counts as a first failure" [ "$(grep -c '^ssh' "$T/calls")" -eq 0 ]
+check "outage from before the boot: new down_since" \
+    [ "$(grep down_since "$T/state/postgres_check.state" | cut -d= -f2)" -gt 1 ]
+
+sandbox; down_state $((now - 300)) 0
+GRACE=999999999 check_pg
+check "inside the boot grace: no start" [ "$(grep -c '^ssh' "$T/calls")" -eq 0 ]
+
+sandbox; down_state $((now - 300)) 0; mkdir "$T/state/check_postgres.lock"; echo $$ > "$T/state/check_postgres.lock/pid"
+check_pg; rc=$?
+check "check already running: does nothing" [ ! -s "$T/calls" ]
+check "check already running: exit 0" [ "$rc" -eq 0 ]
 
 sandbox; printf 'prev_status=down\ndown_since=%s\nlast_alert=%s\n' $((now - 300)) "$now" \
     > "$T/state/postgres_check.state"
