@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # PostgreSQL availability check — runs from cron every 5 minutes.
 #
-# Exists because PostgreSQL cannot auto-start at boot (TCC blocks launchd from
-# /Volumes/MiniData, Linear BAS-179): after an unattended reboot the database
-# stays down until someone runs ~/start-pg.sh, and every cron pipeline fails
-# silently meanwhile. The 2026-07-31 outage went hours unnoticed.
+# Exists because a down database makes every cron pipeline fail silently: the
+# 2026-07-31 outage went hours unnoticed, and on 2026-12-08 a crash left a stale
+# postmaster.pid that kept postgres down for 7 h (BAS-179, BAS-600).
 #
 # pg_isready over TCP needs no volume access, so TCC does not apply here.
 # Deliberately NOT wrapped in run_job.sh: that records into postgres, which is
@@ -13,6 +12,11 @@
 # Alerts (Sentry, same DSN as the backups):
 #   - "down" once when the check first fails, then a reminder every hour;
 #   - "recovered" once when it comes back.
+# Auto-recovery (BAS-600): from the second failed check on, when no postgres
+# process exists at all, start it through the launcher's localhost key (the
+# forced command pg_autostart_cmd.sh, which clears a stale postmaster.pid). At
+# most once an hour. A planned stop must create $MAINTENANCE_FILE first, or
+# this starts postgres again mid-maintenance; delete the file afterwards.
 # State lives in ~/.cron_monitor/postgres_check.state (survives reboot — that
 # is the whole point, /tmp does not).
 
@@ -30,6 +34,9 @@ STATE_DIR="/Users/nicolaitanghoj/.cron_monitor"
 STATE_FILE="${STATE_DIR}/postgres_check.state"
 LOG_FILE="${STATE_DIR}/postgres_check.log"
 REMIND_SECS=3600
+RESTART_SECS=3600
+MAINTENANCE_FILE="${STATE_DIR}/pg_maintenance"
+START_KEY="/Users/nicolaitanghoj/.ssh/pg_autostart_ed25519"
 mkdir -p "$STATE_DIR"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG_FILE"; }
@@ -73,16 +80,38 @@ alert() {
 }
 
 now=$(date +%s)
-prev_status="up"; down_since=0; last_alert=0
+prev_status="up"; down_since=0; last_alert=0; last_start=0
 [ -f "$STATE_FILE" ] && source "$STATE_FILE"
 
 save_state() {
-    printf 'prev_status=%s\ndown_since=%s\nlast_alert=%s\n' "$1" "$2" "$3" > "${STATE_FILE}.tmp" \
+    printf 'prev_status=%s\ndown_since=%s\nlast_alert=%s\nlast_start=%s\n' \
+        "$1" "$2" "$3" "$last_start" > "${STATE_FILE}.tmp" \
         && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+}
+
+# Start postgres once through the launcher's key; sets start_note for the alert.
+try_start() {
+    start_note=""
+    if [ -f "$MAINTENANCE_FILE" ]; then
+        start_note="auto-start skipped: maintenance ($MAINTENANCE_FILE)"
+    elif pgrep -x postgres >/dev/null 2>&1; then
+        start_note="auto-start skipped: a postgres process exists (recovery or shutdown in progress?)"
+    elif [ $(( now - last_start )) -lt "$RESTART_SECS" ]; then
+        return 0
+    else
+        last_start=$now
+        local out rc
+        out=$(/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=accept-new -i "$START_KEY" 127.0.0.1 2>&1)
+        rc=$?
+        start_note="auto-start ran (exit ${rc}): $(echo "$out" | tail -3 | tr '\n' ' ')"
+    fi
+    log "$start_note"
 }
 
 output=$(pg_isready -h 127.0.0.1 -p 5432 -t 10 2>&1)
 if [ $? -eq 0 ]; then
+    last_start=0
     if [ "$prev_status" = "down" ]; then
         mins=$(( (now - down_since) / 60 ))
         log "RECOVERED after ${mins} min"
@@ -94,6 +123,22 @@ fi
 
 uptime_secs=$(( now - $(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/') ))
 detail="pg_isready: ${output} | uptime=$((uptime_secs / 60))min | fix: run ~/start-pg.sh on the mini (BAS-179)"
+
+start_note=""
+if [ "$prev_status" = "down" ]; then
+    try_start
+    if [ -n "$start_note" ]; then
+        detail="${detail} | ${start_note}"
+        if pg_isready -h 127.0.0.1 -p 5432 -t 10 >/dev/null 2>&1; then
+            mins=$(( (now - down_since) / 60 ))
+            log "RECOVERED by auto-start after ${mins} min"
+            alert warning "PostgreSQL auto-started on $(hostname) after ${mins} min down" "$detail"
+            last_start=0
+            save_state up 0 0
+            exit 0
+        fi
+    fi
+fi
 
 if [ "$prev_status" = "up" ]; then
     log "DOWN — ${output}"
