@@ -11,8 +11,8 @@ This repository provides a reliable off-machine backup solution for PostgreSQL d
 - Rotated to keep the most recent backups per database (1 local, 2 remote)
 
 ### Current Setup
-- **Source**: Mac mini with 2x 1TB disks (RAID 0)
-- **Database size**: ~200 GB
+- **Source**: Mac mini, PostgreSQL on one plain 1TB APFS SSD (`MiniData`)
+- **Database size**: ~320 GB
 - **Destination**: Brother's server (Marcus)
 - **Connection**: WireGuard VPN
 

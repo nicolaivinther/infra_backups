@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-PostgreSQL off-site backup system that dumps databases weekly and syncs to a remote server (Marcus) via rsync over a WireGuard VPN. Designed for a Mac mini with a ~200GB database on RAID 0, backing up to a brother's server for redundancy.
+PostgreSQL off-site backup system that dumps databases weekly and syncs to a remote server (Marcus) via rsync over a WireGuard VPN. Designed for a Mac mini with a ~320GB database on one plain APFS SSD (`MiniData`; the AppleRAID mirror was dropped in BAS-600 after its driver kernel-panicked), backing up to a brother's server for redundancy.
 
 ## Commands
 
@@ -48,7 +48,10 @@ gunzip -c database_name_YYYYMMDD_HHMM.dump.gz | pg_restore -U nicolaivinther -d 
 - `dump_psql_backup.sh` - Main script. Runs preflight checks, then for each database in `DB_LIST`: dump → verify → transfer → verify remote → rotate.
 - `local_cronjobs/backup_postgres.sh` - Cron wrapper. `cd`s into the repo, sources `.default.env` then `.development.env` (with `set -a` to export), and calls `dump_psql_backup.sh`.
 - `local_launchdaemons/` - Root LaunchDaemons: two that keep the WireGuard tunnel alive, one that auto-starts PostgreSQL at boot (via `ssh localhost` — see below), plus `install.sh` to deploy them and `setup_pg_ssh_key.sh` for the launcher's key.
-- `local_cronjobs/check_postgres.sh` - 5-minute cron check; Sentry alert when PostgreSQL is not accepting connections.
+- `local_cronjobs/check_postgres.sh` - 5-minute cron check; Sentry alert when PostgreSQL is not accepting connections, and one start attempt per hour (see "Auto-recovery").
+- `local_cronjobs/restart_runners_after_boot.sh` - 5-minute cron; restarts every GitHub Actions runner once per boot (deploys fail with `publickey` until they are restarted).
+- `local_logrotate/realgm.conf` - logrotate config, run daily from cron (`cronjob.example`): pipeline logs (betting, predictions, scrapers) and `postgresql16.log`, 4 weeks each. Homebrew's logrotate is `/opt/homebrew/sbin/logrotate`, not `bin`.
+- `tests/test_pg_scripts.sh` - tests for the start and check scripts with stubbed binaries: `bash tests/test_pg_scripts.sh`.
 - `.default.env` - Committed defaults (DB user/list, paths, retention, Sentry DSN).
 - `.development.env` - Local, gitignored overrides (`REMOTE_USER`, `REMOTE_HOST`).
 - `.envrc` - direnv config; loads both env files into the interactive shell.
@@ -189,7 +192,12 @@ to 5 times. That key is restricted in `~/.ssh/authorized_keys` to
 `from="127.0.0.1,::1"`, no pty/forwarding, and the forced command
 `/usr/local/libexec/pg_autostart_cmd.sh` (root-owned, installed by
 `install.sh`), which runs `pg_ctl start` — or exits 0 if a postmaster is
-already running. Because the postmaster is exec'd under sshd, it inherits
+already running. "Running" means the PID in `postmaster.pid` is a `postgres`
+process: after a crash that PID can belong to an unrelated process, and
+`pg_ctl` would refuse to start (the 7-hour outage on 2026-12-08), so a stale
+file is moved aside to `postmaster.pid.stale-<time>`. After a start the
+command exits 0 only once `pg_isready` answers, and the launcher logs success
+only after its own `pg_isready` check. Because the postmaster is exec'd under sshd, it inherits
 sshd's Full Disk Access; `pg_ctl` detaches it, and TCC responsibility is fixed
 at exec, so it keeps working after the ssh session ends.
 
@@ -202,10 +210,19 @@ upgrade cannot silently break boot. It does depend on **Remote Login staying
 enabled** and on the key line in `authorized_keys` — `setup_pg_ssh_key.sh`
 recreates it (run without sudo, after `install.sh`).
 
-Nothing supervises the running postmaster (a crash stays down). That is what
+Nothing supervises the running postmaster. That is what
 `local_cronjobs/check_postgres.sh` is for: cron every 5 min, `pg_isready`
 over TCP (no volume access, so TCC does not apply), Sentry alert on first
 failure, hourly reminders, recovery event. Fallback start: `~/start-pg.sh`.
+
+### Auto-recovery
+
+From the second failed check on, when no `postgres` process exists at all,
+`check_postgres.sh` starts PostgreSQL through the same localhost key (so the
+forced command and its stale-pid handling apply), at most once an hour, and
+reports the attempt in the alert. **Before a planned stop, create
+`~/.cron_monitor/pg_maintenance`** (and delete it afterwards), or the check
+restarts PostgreSQL in the middle of the maintenance.
 
 Logs: launcher lines are prefixed `launcher:` in
 `/Users/nicolaitanghoj/Library/Logs/postgresql16.log`, alongside postgres's own.
