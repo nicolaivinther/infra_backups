@@ -6,6 +6,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 PostgreSQL off-site backup system that dumps databases weekly and syncs to a remote server (Marcus) via rsync over a WireGuard VPN. Designed for a Mac mini with a ~320GB database on one plain APFS SSD (`MiniData`; the AppleRAID mirror was dropped in BAS-600 after its driver kernel-panicked), backing up to a brother's server for redundancy.
 
+## Deploy
+
+A merge to `main` deploys itself: the repo's runner on the Mac mini (`~/actions-runner-infra-backups`,
+label `infra-backups`) runs `.github/workflows/deploy.yml`, a `git pull --ff-only` in
+`~/dev/infra_backups`. Cron runs the scripts from that checkout, so they are live at once. The
+LaunchDaemon scripts are root-owned copies: after a change under `local_launchdaemons/` (the run
+warns) someone runs `sudo ./local_launchdaemons/install.sh` on the Mini.
+
 ## Commands
 
 ```bash

@@ -1,0 +1,22 @@
+name: Deploy to Mac Mini
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    # The repo's own runner on the Mac mini (~/actions-runner-infra-backups)
+    runs-on: [self-hosted, infra-backups]
+
+    steps:
+      - name: Pull latest changes
+        # Cron runs the scripts straight from this checkout, so a pull deploys them.
+        run: |
+          cd /Users/nicolaitanghoj/dev/infra_backups &&
+          before=$(git rev-parse HEAD) &&
+          git pull --ff-only origin main &&
+          if git diff --name-only "$before" HEAD | grep -q '^local_launchdaemons/'; then
+            echo "::warning::local_launchdaemons/ changed: run 'sudo ./local_launchdaemons/install.sh' on the Mini (root-owned copies)"
+          fi
