@@ -122,7 +122,7 @@ In `.development.env` (gitignored):
 
 One full set is ~36GB compressed (basketball_stats ~17.7GB, pinnacle_odds ~17.8GB,
 multisport_stats ~0.4GB, icehockey_stats ~0.02GB). The remote disk is a 938GB dedicated
-volume: the weekly profile's 12 copies take ~214GB, the daily profile's 30 copies ~540GB.
+volume: the weekly profile's 12 copies take ~214GB, the daily profile's 10 copies ~180GB.
 
 Retention must comfortably exceed how long a failure can plausibly go
 unnoticed. The July 2026 outage ran three weeks undetected — which a retention
