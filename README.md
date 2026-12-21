@@ -80,7 +80,7 @@ This repository provides a reliable off-machine backup solution for PostgreSQL d
 ```bash
 DB_USER="nicolaivinther"
 DB_LIST="pinnacle_odds,basketball_stats,icehockey_stats,multisport_stats"
-BACKUP_DIR="/tmp/pg_backups"
+BACKUP_DIR="/Volumes/MiniBackup/pg_backups"
 REMOTE_PATH="/media/antimac/Cloud/pg_backups"
 KEEP_LOCAL_BACKUPS="1"
 KEEP_REMOTE_BACKUPS="2"
@@ -96,7 +96,7 @@ REMOTE_HOST="192.168.11.3"
 
 Weekly on Sunday at 10:00 AM (`0 10 * * 0`)
 
-Logs: `/tmp/pg_backups/pg_backup.log`
+Logs: `/Volumes/MiniBackup/pg_backups/pg_backup.log`
 
 ## Retention Policy
 
