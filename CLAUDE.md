@@ -24,10 +24,10 @@ warns) someone runs `sudo ./local_launchdaemons/install.sh` on the Mini.
 ./dump_psql_backup.sh
 
 # View logs (persistent — survives reboot)
-tail -f /Users/nicolaitanghoj/pg_backups/pg_backup.log
+tail -f /Volumes/MiniBackup/pg_backups/pg_backup.log
 
 # Did the last run succeed?
-cat /Users/nicolaitanghoj/pg_backups/last_run_status
+cat /Volumes/MiniBackup/pg_backups/last_run_status_daily   # or _weekly
 
 # Install / reinstall the LaunchDaemons (WireGuard + PostgreSQL)
 sudo ./local_launchdaemons/install.sh
@@ -63,7 +63,7 @@ gunzip -c database_name_YYYYMMDD_HHMM.dump.gz | pg_restore -U nicolaivinther -d 
 - `.default.env` - Committed defaults (DB user/list, paths, retention, Sentry DSN).
 - `.development.env` - Local, gitignored overrides (`REMOTE_USER`, `REMOTE_HOST`).
 - `.envrc` - direnv config; loads both env files into the interactive shell.
-- Backups stored locally at `/Users/nicolaitanghoj/pg_backups/` and remotely at `/media/antimac/Z/pg_backups/` (Marcus renamed the disk from `Cloud` to `Z` in Aug 2026 — capital Z).
+- Backups stored locally at `/Volumes/MiniBackup/pg_backups/` (the Mini's second internal disk, not the boot disk) and remotely at `/media/antimac/Z/pg_backups/` (Marcus renamed the disk from `Cloud` to `Z` in Aug 2026 — capital Z).
 - Runs via cron in two profiles: daily at 03:30 (small operational DBs, `.daily.env`) and weekly Sunday at 10:00 (pinnacle_odds, `.weekly.env`).
 
 ### Ordering guarantees
@@ -107,11 +107,11 @@ so a weekly ping would be permanently "offline".
 In `.default.env` (committed):
 - `DB_USER` - PostgreSQL role used for `pg_dump` / `pg_restore`.
 - `DB_LIST` - Comma-separated string of database names to back up.
-- `BACKUP_DIR` - Local backup directory (`/Users/nicolaitanghoj/pg_backups`). **Not `/tmp`** — macOS wipes `/tmp` on reboot, which is how the July 2026 outage went unnoticed.
+- `BACKUP_DIR` - Local backup directory (`/Volumes/MiniBackup/pg_backups`). Not the boot disk (two ~18GB dumps filled it) and **not `/tmp`** (macOS wipes it on reboot). A `/Volumes/<disk>` path that isn't mounted fails the run before anything is written.
 - `REMOTE_PATH` - Remote destination directory (default: `/media/antimac/Z/pg_backups`).
 - `KEEP_LOCAL_BACKUPS` - Local retention per database (default: 1). `0` is valid and means "ship then delete": the local dump is removed once the remote copy is size-verified — the weekly profile uses this so the ~18GB pinnacle_odds dump never occupies local disk between runs.
 - `KEEP_REMOTE_BACKUPS` - Remote retention per database (default: 12, ~3 months).
-- `MIN_FREE_GB` - Preflight local space floor (default: 45). Profiles override it: daily 10, weekly 25 (one in-flight ~18GB dump plus margin, since the weekly profile deletes the local copy after shipping).
+- `MIN_FREE_GB` - Preflight local space floor (default: 45). Profiles override it: daily 40 (two ~18GB basketball_stats dumps), weekly 25 (one in-flight ~18GB dump plus margin, since the weekly profile deletes the local copy after shipping).
 - `SENTRY_DSN` / `SENTRY_ENVIRONMENT` - Failure alerting. Empty DSN disables it.
 
 In `.development.env` (gitignored):
@@ -120,9 +120,9 @@ In `.development.env` (gitignored):
 
 ### Sizing
 
-One full set is ~20.2GB compressed (pinnacle_odds ~17.8GB, basketball_stats
-~2.0GB, multisport_stats ~0.4GB, icehockey_stats ~0.02GB). The remote disk is a
-938GB dedicated volume, so `KEEP_REMOTE_BACKUPS=12` uses ~242GB.
+One full set is ~36GB compressed (basketball_stats ~17.7GB, pinnacle_odds ~17.8GB,
+multisport_stats ~0.4GB, icehockey_stats ~0.02GB). The remote disk is a 938GB dedicated
+volume: the weekly profile's 12 copies take ~214GB, the daily profile's 30 copies ~540GB.
 
 Retention must comfortably exceed how long a failure can plausibly go
 unnoticed. The July 2026 outage ran three weeks undetected — which a retention

@@ -9,7 +9,7 @@
 set -euo pipefail
 
 # === DEFAULTS (can be overridden via environment) ===
-BACKUP_DIR="${BACKUP_DIR:-/Users/nicolaitanghoj/pg_backups}"
+BACKUP_DIR="${BACKUP_DIR:-/Volumes/MiniBackup/pg_backups}"
 LOG_FILE="${LOG_FILE:-${BACKUP_DIR}/pg_backup.log}"
 # Profile name, if invoked via the cron wrapper with one (daily/weekly). The
 # status file is per-profile so the nightly run cannot clobber the weekly run's
@@ -22,6 +22,15 @@ KEEP_REMOTE_BACKUPS="${KEEP_REMOTE_BACKUPS:-12}"
 # removed after the new one has shipped.
 MIN_FREE_GB="${MIN_FREE_GB:-45}"
 SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=15}"
+
+# A BACKUP_DIR on an external volume needs that volume mounted; never fall back to the boot disk.
+if [[ "$BACKUP_DIR" == /Volumes/* ]]; then
+    BACKUP_VOLUME="/Volumes/$(echo "${BACKUP_DIR#/Volumes/}" | cut -d/ -f1)"
+    if ! mount | grep -q " on ${BACKUP_VOLUME} ("; then
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: ${BACKUP_VOLUME} is not mounted (BACKUP_DIR=${BACKUP_DIR})" >&2
+        exit 1
+    fi
+fi
 
 mkdir -p "$BACKUP_DIR"
 
