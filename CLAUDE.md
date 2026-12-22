@@ -47,7 +47,7 @@ route -n get 192.168.11.3          # must show a utunN interface, not en0
 tail -20 /var/log/wireguard-watchdog.log
 tail -20 /var/log/wireguard-nicolai-macmini.log
 
-# Restore a backup
+# Restore a backup (a table-only dump restores the same way, into the existing database)
 gunzip -c database_name_YYYYMMDD_HHMM.dump.gz | pg_restore -U nicolaivinther -d database_name
 ```
 
@@ -64,7 +64,8 @@ gunzip -c database_name_YYYYMMDD_HHMM.dump.gz | pg_restore -U nicolaivinther -d 
 - `.development.env` - Local, gitignored overrides (`REMOTE_USER`, `REMOTE_HOST`).
 - `.envrc` - direnv config; loads both env files into the interactive shell.
 - Backups stored locally at `/Volumes/MiniBackup/pg_backups/` (the Mini's second internal disk, not the boot disk) and remotely at `/media/antimac/Z/pg_backups/` (Marcus renamed the disk from `Cloud` to `Z` in Aug 2026 — capital Z).
-- Runs via cron in two profiles: daily at 03:30 (small operational DBs, `.daily.env`) and weekly Sunday at 10:00 (pinnacle_odds, `.weekly.env`).
+- Runs via cron in three profiles: daily at 03:30 (operational DBs, `.daily.env`), weekly Sunday at 10:00 (pinnacle_odds, `.weekly.env`) and history Sunday at 13:00 (`basketball_stats/apexium_odds`, `.history.env`).
+- A `DB_LIST` entry is a database (`basketball_stats`) or one table of it (`basketball_stats/apexium_odds`, `pg_dump -t`, files `basketball_stats.apexium_odds_<date>.dump.gz`). `EXCLUDE_TABLE_DATA` (`db/table,...`) leaves those tables' rows out of a whole-database dump (`--exclude-table-data`; their structure stays in it): the daily profile leaves out `apexium_odds`, which the history profile dumps weekly.
 
 ### Ordering guarantees
 
