@@ -102,6 +102,29 @@ fail() {
     return 1
 }
 
+# pg_dump arguments for one DB_LIST entry: "db" (whole database, minus the data of any
+# EXCLUDE_TABLE_DATA "db/table" of that db) or "db/table" (that table only).
+pg_dump_target() {
+    local entry="$1" db table args item
+    if [[ "$entry" == */* ]]; then
+        db="${entry%%/*}"
+        table="${entry#*/}"
+        echo "-t ${table} ${db}"
+        return
+    fi
+    args=""
+    IFS=',' read -ra items <<< "${EXCLUDE_TABLE_DATA:-}"
+    for item in "${items[@]}"; do
+        [[ "$item" == "${entry}/"* ]] && args="${args}--exclude-table-data=${item#*/} "
+    done
+    echo "${args}${entry}"
+}
+
+# File name base of an entry: "db" or "db.table" (the rotation globs on it).
+dump_file_base() {
+    echo "${1/\//.}"
+}
+
 human_secs() {
     local s=$1
     printf '%dm%02ds' $((s / 60)) $((s % 60))
@@ -157,13 +180,16 @@ for DB_NAME in "${DB_ARRAY[@]}"; do
     CURRENT_DB="$DB_NAME"
     DB_START=$(date +%s)
     DATE_STR=$(date +%Y%m%d_%H%M)
-    DUMP_FILE="${BACKUP_DIR}/${DB_NAME}_${DATE_STR}.dump.gz"
+    # An entry "db/table" dumps only that table, to its own files ("db.table_<date>").
+    read -ra DUMP_ARGS <<< "$(pg_dump_target "$DB_NAME")"
+    FILE_BASE="$(dump_file_base "$DB_NAME")"
+    DUMP_FILE="${BACKUP_DIR}/${FILE_BASE}_${DATE_STR}.dump.gz"
 
     # --- dump ---
     CURRENT_STAGE="dump"
     log "[${DB_NAME}] Dumping..."
     T0=$(date +%s)
-    pg_dump -U "$DB_USER" -Fc "$DB_NAME" | gzip > "$DUMP_FILE"
+    pg_dump -U "$DB_USER" -Fc "${DUMP_ARGS[@]}" | gzip > "$DUMP_FILE"
     DUMP_SECS=$(( $(date +%s) - T0 ))
     DUMP_BYTES=$(stat -f %z "$DUMP_FILE")
     log "[${DB_NAME}] Dumped $(( DUMP_BYTES / 1048576 ))MB in $(human_secs $DUMP_SECS)"
@@ -204,13 +230,13 @@ for DB_NAME in "${DB_ARRAY[@]}"; do
 
     # --- rotate (only reached once the new copy is verified on both ends) ---
     CURRENT_STAGE="rotate_local"
-    ( cd "$BACKUP_DIR" && ls -t "${DB_NAME}"_*.dump.gz 2>/dev/null \
+    ( cd "$BACKUP_DIR" && ls -t "${FILE_BASE}"_*.dump.gz 2>/dev/null \
         | tail -n +$((KEEP_LOCAL_BACKUPS + 1)) | xargs -r rm -- ) || true
     log "[${DB_NAME}] Local rotation: kept ${KEEP_LOCAL_BACKUPS} newest"
 
     CURRENT_STAGE="rotate_remote"
     ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" \
-        "cd '${REMOTE_PATH}' && ls -t ${DB_NAME}_*.dump.gz 2>/dev/null | tail -n +$((KEEP_REMOTE_BACKUPS + 1)) | xargs -r rm --" || true
+        "cd '${REMOTE_PATH}' && ls -t ${FILE_BASE}_*.dump.gz 2>/dev/null | tail -n +$((KEEP_REMOTE_BACKUPS + 1)) | xargs -r rm --" || true
     log "[${DB_NAME}] Remote rotation: kept ${KEEP_REMOTE_BACKUPS} newest"
 
     log "[${DB_NAME}] Done in $(human_secs $(( $(date +%s) - DB_START )))"

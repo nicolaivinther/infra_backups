@@ -1,8 +1,11 @@
 # PostgreSQL Backup Cronjob
 # Add this to your crontab with: crontab -e
 
-# Run backup weekly on Sunday at 01:00 AM
-0 1 * * 0 /Users/nicolaitanghoj/dev/infra_backups/local_cronjobs/backup_postgres.sh
+# Backups, through realgm_db's run_job.sh (cron monitoring): daily 03:30, weekly Sunday 10:00,
+# history (big append-only tables, BAS-725) Sunday 13:00
+30 3 * * * /Users/nicolaitanghoj/dev/realgm_db/local_cronjobs/run_job.sh backup-postgres-daily /Users/nicolaitanghoj/dev/infra_backups/local_cronjobs/backup_postgres.sh daily
+0 10 * * 0 /Users/nicolaitanghoj/dev/realgm_db/local_cronjobs/run_job.sh backup-postgres-weekly /Users/nicolaitanghoj/dev/infra_backups/local_cronjobs/backup_postgres.sh weekly
+0 13 * * 0 /Users/nicolaitanghoj/dev/realgm_db/local_cronjobs/run_job.sh backup-postgres-history /Users/nicolaitanghoj/dev/infra_backups/local_cronjobs/backup_postgres.sh history
 
 # PostgreSQL availability check + auto-recovery (every 5 min, not via run_job.sh)
 */5 * * * * /Users/nicolaitanghoj/dev/infra_backups/local_cronjobs/check_postgres.sh
